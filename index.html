@@ -420,7 +420,45 @@
   }
   .timer-step.active{ border-left-color:var(--brass); background:rgba(216,162,83,0.08); }
   .timer-step.active .timer-step-label{ color:var(--brass-hi); }
-  .timer-step.done{ opacity:.4; }
+  /* 完了した行は真鍮色で塗りつぶし+✓、現在の行は枠で強調 */
+  .timer-step.done{ background:rgba(216,162,83,0.22); border-left-color:var(--brass-lo); }
+  .timer-step.done .timer-step-label{ color:var(--brass-hi); }
+  .timer-step.done .timer-step-time{ color:var(--brass-lo); }
+  .timer-step.done .timer-step-amount::before{ content:'✓ '; font-size:11px; }
+  .timer-step.active{ box-shadow:inset 0 0 0 1px var(--brass); border-left-width:3px; }
+  /* 10投式は11行になるので、ステップ一覧は約6行分の高さでスクロールさせ、実行中は現在のステップを追従表示する */
+  .timer-steps{ max-height:170px; overflow-y:auto; scrollbar-width:none; }
+  .timer-steps::-webkit-scrollbar{ display:none; }
+  .timer-step{ flex:none; padding:5px 9px; }
+  .timer-step.sw-close{ border-left-color:var(--ice); }
+  .timer-step.sw-open{ border-left-color:#f0a77a; }
+  .sw-tag{
+    display:inline-block; margin-right:5px; padding:0 5px; border-radius:4px;
+    font-size:10px; font-weight:700; line-height:16px;
+  }
+  .sw-tag.close{ background:var(--ice); color:#0e1a1d; }
+  .sw-tag.open{ background:#f0a77a; color:#2a0f05; }
+
+  /* method tabs */
+  .method-tabs .chip{ flex:1; padding:6px 4px; text-align:center; }
+  .method-ratio{ font-family:"IBM Plex Mono", monospace; font-size:11px; color:var(--brass); }
+  .method-note{
+    margin-top:6px;
+    font-family:"IBM Plex Sans", sans-serif;
+    font-size:10.5px;
+    color:var(--muted-dim);
+    line-height:1.4;
+  }
+  .switch-pill{
+    margin-left:auto;
+    font-family:"IBM Plex Sans", sans-serif;
+    font-weight:700;
+    font-size:11px;
+    padding:3px 9px;
+    border-radius:999px;
+  }
+  .switch-pill.close{ background:var(--ice); color:#0e1a1d; }
+  .switch-pill.open{ background:#f0a77a; color:#2a0f05; }
 
   @media (prefers-reduced-motion:no-preference){
     .timer-step{ transition:opacity .2s ease, background .2s ease; }
@@ -477,12 +515,15 @@
       </div>
 
       <div class="field">
-        <span class="field-label" style="display:block; margin-bottom:6px;">濃さ</span>
-        <div class="chips" id="ratioChips">
-          <button type="button" class="chip" data-key="strong">濃いめ <span class="chip-ratio"></span></button>
-          <button type="button" class="chip" data-key="normal" aria-pressed="true">標準 <span class="chip-ratio"></span></button>
-          <button type="button" class="chip" data-key="light">軽め <span class="chip-ratio"></span></button>
+        <div class="field-head" id="methodHead" style="margin-bottom:6px;">
+          <span class="field-label">投入方式</span>
+          <span class="method-ratio">豆1 : 湯15</span>
         </div>
+        <div class="chips method-tabs" id="methodTabs" role="group" aria-label="投入方式">
+          <button type="button" class="chip" data-method="ten" aria-pressed="true">10投式</button>
+          <button type="button" class="chip" data-method="46">4:6</button>
+        </div>
+        <div class="method-note" id="methodNote"></div>
       </div>
 
       <div class="divider"></div>
@@ -504,7 +545,7 @@
           </div>
           <div class="stat" id="tempStat" hidden>
             <span class="stat-name">湯温</span>
-            <span class="stat-num hot-num">92<small>℃</small></span>
+            <span class="stat-num hot-num" id="outTemp">95<small>℃</small></span>
           </div>
         </div>
       </div>
@@ -514,6 +555,7 @@
       <div>
         <div class="timer-head">
           <span class="result-title" style="margin-bottom:0;">抽出タイマー</span>
+          <span class="switch-pill" id="switchPill" hidden></span>
           <span class="timer-clock" id="timerClock">0:00</span>
         </div>
         <div class="timer-controls">
@@ -543,8 +585,6 @@
     var outIce = document.getElementById('outIce');
     var outWater = document.getElementById('outWater');
 
-    var ratioChips = document.querySelectorAll('#ratioChips .chip');
-    var selectedRatio = 15;
 
     var volDownBtn = document.getElementById('volDown');
     var volUpBtn = document.getElementById('volUp');
@@ -564,6 +604,10 @@
     var pourFillEl = document.getElementById('pourFill');
     var pourLabelEl = document.getElementById('pourLabel');
     var pourGlassEl = document.getElementById('pourGlass');
+    var switchPill = document.getElementById('switchPill');
+    var methodTabs = document.querySelectorAll('#methodTabs .chip');
+    var methodNoteEl = document.getElementById('methodNote');
+    var outTemp = document.getElementById('outTemp');
 
     var timerState = 'idle'; // idle | running | paused
     var timerIntervalId = null;
@@ -574,19 +618,68 @@
     var lastBeansG = 0, lastWaterG = 0;
     var audioCtx = null;
 
-    // ペーパードリップの注湯タイミング。James HoffmannのUltimate V60法(蒸らし=豆量の2倍→45秒待つ→
-    // 1:15までに全体の60%→1:45までに全量)を基準に、豆量・湯量に応じて量だけスケールする。
+    // 投入方式ごとの注湯スケジュール(粕谷哲さんのレシピ。いずれも原典は豆20g:湯300g=1:15)。
+    // 各注湯は「総湯量に対する累計の割合 f」で持ち、計算された総湯量に掛けて g にする。
+    // sw: HARIO Switch の操作('close'=閉じて浸漬 / 'open'=開けて透過)。
+    var METHODS = {
+      // 10投式(THE NEO BREW, 2026年5月): 95〜96℃・極粗挽き。総湯量の1/10ずつ、
+      // 1投目の30秒後から15秒おきに計10回。湯を溜めずに落とし切る。約3:30で完了。
+      ten: {
+        note: '挽き目: タイムモア 30クリック / 湯温: 95℃',
+        temp: '95',
+        steps: (function(){
+          var times = [0, 30, 45, 60, 75, 90, 105, 120, 135, 150], s = [];
+          for(var i = 0; i < 10; i++) s.push({ t:times[i], label:(i + 1) + '投目', f:(i + 1) / 10 });
+          s.push({ t:210, label:'落ち切り・完了', f:null });
+          return s;
+        })()
+      },
+      // 4:6メソッド(2016年WBrC優勝): 総湯量の40%を2投で味(甘さ/酸味)、60%を3投で濃度。
+      // 1投=総湯量の20%、0:00/0:45/1:30/2:10/2:40、3:30でドリッパーを外す。
+      '46': {
+        note: '挽き目: Delimo 35クリック・タイムモア 15クリック / 湯温: 93℃',
+        temp: '93',
+        steps: [
+          { t:0,   label:'1投目(前半40%)', f:0.2 },
+          { t:45,  label:'2投目(前半40%)', f:0.4 },
+          { t:90,  label:'3投目(後半60%)', f:0.6 },
+          { t:130, label:'4投目(後半60%)', f:0.8 },
+          { t:160, label:'5投目(後半60%)', f:1.0 },
+          { t:210, label:'ドリッパーを外す', f:null }
+        ]
+      },
+      // ICE専用(タブには出さない): 4:6メソッドの急冷式アイスコーヒー(粕谷さんの動画 TfSBzFeoL4s)。
+      // 豆20g:湯150g(30g×5)+サーバーに氷。1投目→40秒蒸らし→30秒おきに注ぐ→3:00で落ち切り→撹拌。
+      // 挽き目はホットより細かい中挽き〜中細挽き(湯量が少ないぶん細かくして抽出を補う)。
+      ice46: {
+        note: '挽き目: Delimo 25クリック・タイムモア 12クリック / 湯温: 90℃以上',
+        temp: '90',
+        steps: [
+          { t:0,   label:'1投目(蒸らし)', f:0.2 },
+          { t:40,  label:'2投目',         f:0.4 },
+          { t:70,  label:'3投目',         f:0.6 },
+          { t:100, label:'4投目',         f:0.8 },
+          { t:130, label:'5投目',         f:1.0 },
+          { t:180, label:'落ち切り→混ぜて冷やす', f:null }
+        ]
+      }
+    };
+    function activeMethodKey(){ return mode === 'ice' ? 'ice46' : method; }
+    var method = 'ten';
+
     function computeSchedule(beansG, waterG){
-      var bloom = Math.round(beansG * 2);
-      bloom = Math.min(bloom, Math.round(waterG * 0.5));
-      bloom = Math.max(bloom, 0);
-      return [
-        { t:0,   label:'蒸らし注湯', amount:bloom },
-        { t:45,  label:'注ぎ再開', amount:null },
-        { t:75,  label:'2投目 目安60%', amount:Math.round(waterG * 0.6) },
-        { t:105, label:'最終投入 目安100%', amount:Math.round(waterG) },
-        { t:210, label:'抽出完了の目安', amount:null }
-      ];
+      var def = METHODS[activeMethodKey()];
+      var src = def.steps;
+      var prevAmt = 0;
+      return src.map(function(s){
+        var step = { t:s.t, label:s.label, amount:null, sw:s.sw || null };
+        if(s.f != null){
+          step.amount = Math.round(waterG * s.f);
+          step.add = step.amount - prevAmt;   // この投で注ぐ量
+          prevAmt = step.amount;
+        }
+        return step;
+      });
     }
 
     function fmtClock(ms){
@@ -635,6 +728,9 @@
       return amt;
     }
 
+    var renderedSchedule = null, lastScrollIdx = -1;
+    var SCROLL_KEEP_ABOVE = 2; // 現在の行の上に残す完了行の数
+
     function updateTimerUI(elapsedMs){
       elapsedMs = elapsedMs || 0;
       timerClockEl.textContent = fmtClock(elapsedMs);
@@ -647,24 +743,65 @@
       pourFillEl.style.height = pourPct + '%';
       pourLabelEl.textContent = Math.round(pourNow) + 'g';
 
-      timerStepsEl.innerHTML = '';
+      // ハイブリッドはスイッチの現在の状態を表示(開始前は最初の状態)
+      var swState = null;
       timerSchedule.forEach(function(step, i){
-        var row = document.createElement('div');
-        row.className = 'timer-step' + (i < currentIdx ? ' done' : (i === currentIdx ? ' active' : ''));
-        var timeSpan = document.createElement('span');
-        timeSpan.className = 'timer-step-time';
-        timeSpan.textContent = fmtClock(step.t * 1000);
-        var labelSpan = document.createElement('span');
-        labelSpan.className = 'timer-step-label';
-        labelSpan.textContent = step.label;
-        var amountSpan = document.createElement('span');
-        amountSpan.className = 'timer-step-amount';
-        amountSpan.textContent = step.amount != null ? step.amount + 'g' : '';
-        row.appendChild(timeSpan);
-        row.appendChild(labelSpan);
-        row.appendChild(amountSpan);
-        timerStepsEl.appendChild(row);
+        if(step.sw && (i <= currentIdx || swState === null)) swState = step.sw;
       });
+      switchPill.hidden = !swState;
+      if(swState){
+        switchPill.className = 'switch-pill ' + swState;
+        switchPill.textContent = 'スイッチ ' + (swState === 'close' ? '閉' : '開');
+      }
+
+      // 行はスケジュールが変わったときだけ作り直す(毎回作り直すと滑らかにスクロールできないため)
+      if(renderedSchedule !== timerSchedule){
+        renderedSchedule = timerSchedule;
+        lastScrollIdx = -1;
+        timerStepsEl.innerHTML = '';
+        timerSchedule.forEach(function(step){
+          var row = document.createElement('div');
+          row.className = 'timer-step' + (step.sw ? ' sw-' + step.sw : '');
+          var timeSpan = document.createElement('span');
+          timeSpan.className = 'timer-step-time';
+          timeSpan.textContent = fmtClock(step.t * 1000);
+          var labelSpan = document.createElement('span');
+          labelSpan.className = 'timer-step-label';
+          if(step.sw){
+            var tag = document.createElement('span');
+            tag.className = 'sw-tag ' + step.sw;
+            tag.textContent = step.sw === 'close' ? '閉' : '開';
+            labelSpan.appendChild(tag);
+          }
+          labelSpan.appendChild(document.createTextNode(step.label + (step.add != null ? ' +' + step.add + 'g' : '')));
+          var amountSpan = document.createElement('span');
+          amountSpan.className = 'timer-step-amount';
+          amountSpan.textContent = step.amount != null ? step.amount + 'g' : '';
+          row.appendChild(timeSpan);
+          row.appendChild(labelSpan);
+          row.appendChild(amountSpan);
+          timerStepsEl.appendChild(row);
+        });
+      }
+      var rows = timerStepsEl.children;
+      for(var i = 0; i < rows.length; i++){
+        rows[i].classList.toggle('done', i < currentIdx);
+        rows[i].classList.toggle('active', i === currentIdx);
+      }
+
+      // 自動スクロール: 現在の行が3行目に来るまでは動かさず、それ以降は1ステップ進むごとに
+      // 1行ずつ滑らかに送る(完了済みを2行残して、次の手順が常に見えるように)。停止中は先頭へ。
+      if(timerState === 'idle'){
+        timerStepsEl.scrollTop = 0;
+        lastScrollIdx = -1;
+      }else if(currentIdx !== lastScrollIdx && rows.length){
+        lastScrollIdx = currentIdx;
+        var topIdx = Math.max(0, currentIdx - SCROLL_KEEP_ABOVE);
+        var target = rows[topIdx].offsetTop - rows[0].offsetTop;
+        var reduce = window.matchMedia && window.matchMedia('(prefers-reduced-motion: reduce)').matches;
+        if(timerStepsEl.scrollTo) timerStepsEl.scrollTo({ top:target, behavior: reduce ? 'auto' : 'smooth' });
+        else timerStepsEl.scrollTop = target;
+      }
 
       // コップの高さをステップ一覧の実際の高さにJSで合わせる(flexの伸縮だけに頼ると
       // 一部ブラウザで高さがおかしくなるため、確実に一致させる)。
@@ -702,12 +839,14 @@
     var C_WATER = 4.186, C_ICE = 2.09, L_FUSION = 334, T_BREW_AT_ICE = 85, T_FREEZER = -15;
     var MELT_K = (C_WATER * T_BREW_AT_ICE) / (L_FUSION + C_ICE * (0 - T_FREEZER)); // ≈0.97(旧1.25)
 
-    // HOTモードの比率(豆1:注ぐ湯)。SCAゴールデンカップ基準は55g/L(約1:18)、
-    // ハンドドリップの一般的な目安は1:15〜1:16(例: 10g:150ml)。推奨湯温は93℃±3℃。
-    var HOT_RATIOS = { strong:14, normal:16, light:18 };
-    var ICE_RATIOS = { strong:12, normal:15, light:17 };
+    // 豆:湯 = 1:15(粕谷さんの3レシピ共通、20g:300g)。
+    //  HOT: 豆1 : 注ぐ湯15。
+    //  ICE: 豆1 : (注ぐ湯 + 抽出中に溶ける氷) = 15。つまり「グラスに落ちた直後の濃さ」がHOTと同じ1:15になる。
+    //       この結果、注ぐ湯だけで見ると約1:8.7(粕谷さんのアイス版 1:7 と Hoffmann の 1:9 の間)。
+    //       仕上がり時に溶け残る氷(=氷の比率スライダー)は冷やすための分で、濃度の計算には入れない。
+    var RATIO = 15;      // HOT: 豆1:注ぐ湯15
+    var ICE_RATIO = 7.5; // ICE: 豆1:注ぐ湯7.5(粕谷さんの急冷式 20g:150g)
     var mode = 'ice';
-    var strengthKey = 'normal';
     var modeBtns = document.querySelectorAll('.mode-btn');
     var iceField = document.getElementById('iceField');
     var iceStat = document.getElementById('iceStat');
@@ -730,8 +869,7 @@
         var s = JSON.parse(raw);
         if(s.volume) volumeInput.value = snapVolume(parseFloat(s.volume));
         if(s.ice) iceInput.value = s.ice;
-        if(s.strength && ICE_RATIOS[s.strength]) strengthKey = s.strength;
-        else if(s.ratio){ var r = parseFloat(s.ratio); strengthKey = r <= 12 ? 'strong' : (r >= 17 ? 'light' : 'normal'); }
+        if(s.method && METHODS[s.method]) method = s.method;
         if(s.mode === 'hot' || s.mode === 'ice') mode = s.mode;
         if(Array.isArray(s.favorites) && s.favorites.length === 3) favorites = s.favorites;
       }catch(e){}
@@ -742,7 +880,7 @@
         localStorage.setItem('iceRatioCalc', JSON.stringify({
           volume: volumeInput.value,
           ice: iceInput.value,
-          strength: strengthKey,
+          method: method,
           mode: mode,
           favorites: favorites
         }));
@@ -777,20 +915,21 @@
     function render(){
       var volume = clamp(parseFloat(volumeInput.value) || 0, 0, 5000);
       var icePct = clamp(parseFloat(iceInput.value) || 0, 0, 100);
-      var ratios = mode === 'hot' ? HOT_RATIOS : ICE_RATIOS;
-      var ratio = ratios[strengthKey];
+      var ratio = RATIO;
+      var def = METHODS[activeMethodKey()];
+      document.getElementById('methodHead').hidden = mode === 'ice';
+      document.getElementById('methodTabs').hidden = mode === 'ice';
 
       modeBtns.forEach(function(b){ b.setAttribute('aria-pressed', String(b.dataset.mode === mode)); });
       iceField.hidden = mode === 'hot';
       iceStat.hidden = mode === 'hot';
       tempStat.hidden = mode !== 'hot';
-      ratioChips.forEach(function(c){
-        c.setAttribute('aria-pressed', String(c.dataset.key === strengthKey));
-        c.querySelector('.chip-ratio').textContent = '1:' + ratios[c.dataset.key];
-      });
+      methodTabs.forEach(function(c){ c.setAttribute('aria-pressed', String(c.dataset.method === method)); });
+      methodNoteEl.textContent = def.note;
+      outTemp.innerHTML = def.temp + (def.tempAfter ? '<small>→' + def.tempAfter + '℃</small>' : '<small>℃</small>');
 
       if(mode === 'hot'){
-        // HOT: 豆:注ぐ湯 = 1:ratio。粉が豆の約2.2倍の湯を保持するため、
+        // HOT: 豆:注ぐ湯 = 1:15。粉が豆の約2.2倍の湯を保持するため、
         // カップに落ちる量(=出来上がり容量)から逆算して注ぐ湯を求める。
         var hotWaterG = volume * ratio / (ratio - ABSORB_K);
         var hotBeansG = hotWaterG / ratio;
@@ -812,10 +951,12 @@
       // 事前に用意する氷の量と、注ぐ湯の量を逆算する。
       // 挽いた豆は自重の約2.2倍の湯を保持して外に出てこない(ペーパードリップの保水率)ため、
       // その分を上乗せして注がないと、仕上がりが指定容量より少なく・濃くなってしまう。
-      var beansG = volume / ratio;
-      var absorbedG = beansG * ABSORB_K;                // 粉に保持されてカップに出てこない湯の量
       var finalIceG = volume * icePct / 100;            // 溶け残る氷(仕上がり時)
       var finalLiquidG = volume - finalIceG;            // 湯+溶けた氷(仕上がり時の液体)
+      // 豆:注ぐ湯 = 1:7.5。グラスに落ちる湯 = (7.5−2.2)×豆、それが溶かす氷 = MELT_K倍 なので
+      // 仕上がりの液体 = (1+MELT_K)×(7.5−2.2)×豆 から豆を逆算する
+      var beansG = finalLiquidG / ((1 + MELT_K) * (ICE_RATIO - ABSORB_K));
+      var absorbedG = beansG * ABSORB_K;                // 粉に保持されてカップに出てこない湯の量
       var effectiveWaterG = finalLiquidG / (1 + MELT_K); // ドリッパーから実際に落ちてくる湯の量
       var waterG = effectiveWaterG + absorbedG;          // 実際にドリッパーへ注ぐ湯の量(保水分を含む)
       var iceG = volume - effectiveWaterG;               // 事前にグラスへ用意する氷の量(溶ける分を含む)
@@ -884,8 +1025,13 @@
     bindRepeat(volDownBtn, -1);
     bindRepeat(volUpBtn, 1);
 
-    ratioChips.forEach(function(c){
-      c.addEventListener('click', function(){ strengthKey = c.dataset.key; render(); });
+    methodTabs.forEach(function(c){
+      c.addEventListener('click', function(){
+        if(method === c.dataset.method) return;
+        method = c.dataset.method;
+        if(timerState !== 'idle') resetTimer();
+        render();
+      });
     });
 
     modeBtns.forEach(function(b){
